@@ -1,0 +1,44 @@
+name: "gasr"
+version: "1.0"
+slug: "gasr"
+description: "Fast, pure-C11 local English speech-to-text using SODA Conformer-Transducer over Wyoming"
+url: "https://github.com/biemster/gasr"
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+homeassistant: "2023.8.0"
+discovery:
+  - wyoming
+ports:
+  10300/tcp: null
+ports_description:
+  10300/tcp: "Wyoming TCP port (leave empty for internal discovery, or expose for external satellites)"
+watchdog: "tcp://[HOST]:[PORT:10300]"
+backup_exclude:
+  - "models/*"
+  - "cache/*"
+  - "*.tmp"
+options:
+  mode: "continuous"
+  chunk_t: "1"
+  casc_chunk_t: "4"
+  no_pass2_live: true
+  spoken_punct: false
+  no_rescore: false
+  enhancer: "auto"
+  debug_logging: false
+schema:
+  mode: "list(continuous|short|natcon)"
+  chunk_t: "list(1|2|4|8)"
+  casc_chunk_t: "list(1|2|4|8)"
+  no_pass2_live: bool
+  spoken_punct: bool
+  no_rescore: bool
+  enhancer: "list(auto|on|off)"
+  debug_logging: bool
+  extra_args: "str?"
+# Uncomment once publishing prebuilt multi-arch images to GHCR:
+# image: "ghcr.io/biemster/{arch}-addon-gasr"

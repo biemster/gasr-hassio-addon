@@ -1,0 +1,20 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# ==============================================================================
+# Wait for Wyoming TCP port 10300 and publish Home Assistant discovery message
+# ==============================================================================
+if [[ -z "${SUPERVISOR_TOKEN:-}" ]]; then
+    exit 0
+fi
+
+bashio::net.wait_for 10300 127.0.0.1 60
+
+config=$(bashio::var.json \
+    host "$(hostname)" \
+    port "^10300")
+
+if bashio::discovery "wyoming" "${config}" > /dev/null; then
+    bashio::log.info "Successfully sent Wyoming discovery information to Home Assistant"
+else
+    bashio::log.error "Wyoming discovery message to Home Assistant failed!"
+fi

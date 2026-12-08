@@ -1,0 +1,54 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# ==============================================================================
+# Start the wyoming_gasr Wyoming STT server
+# ==============================================================================
+declare -a args
+
+# Support both Supervisor (Bashio) and standalone `docker run` testing
+if [[ -n "${SUPERVISOR_TOKEN:-}" ]]; then
+    MODE="$(bashio::config 'mode')"
+    CHUNK_T="$(bashio::config 'chunk_t')"
+    CASC_CHUNK_T="$(bashio::config 'casc_chunk_t')"
+    ENHANCER="$(bashio::config 'enhancer')"
+
+    args=(
+        --uri "tcp://0.0.0.0:10300"
+        --gasr-bin "/usr/local/bin/gasr"
+        --model-dir "/models"
+        --data-dir "/data"
+        --mode "${MODE}"
+        --chunk-t "${CHUNK_T}"
+        --casc-chunk-t "${CASC_CHUNK_T}"
+        --enhancer "${ENHANCER}"
+    )
+
+    if bashio::config.true 'no_pass2_live'; then
+        args+=(--no-pass2-live)
+    fi
+    if bashio::config.true 'spoken_punct'; then
+        args+=(--spoken-punct)
+    fi
+    if bashio::config.true 'no_rescore'; then
+        args+=(--no-rescore)
+    fi
+    if bashio::config.true 'debug_logging'; then
+        args+=(--debug)
+    fi
+    if bashio::config.has_value 'extra_args'; then
+        args+=(--extra-args "$(bashio::config 'extra_args')")
+    fi
+
+    bashio::log.info "Starting gasr Wyoming server (mode=${MODE}, chunk_t=${CHUNK_T}, casc_chunk_t=${CASC_CHUNK_T}, enhancer=${ENHANCER})..."
+else
+    args=(
+        --uri "tcp://0.0.0.0:10300"
+        --gasr-bin "/usr/local/bin/gasr"
+        --model-dir "/models"
+        --data-dir "/data"
+        --no-pass2-live
+    )
+    echo "[INFO] Starting gasr Wyoming server in standalone mode..."
+fi
+
+exec python3 -m wyoming_gasr "${args[@]}"

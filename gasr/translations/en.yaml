@@ -1,0 +1,30 @@
+configuration:
+  mode:
+    name: "Pipeline mode"
+    description: "continuous: dictation/far-field (enhancer off). short: short voice commands (enhancer on). natcon: natural conversation (enhancer on, natcon vocab)."
+  chunk_t:
+    name: "Pass-1 chunk size (frames)"
+    description: "Pass-1 Conformer frames per step (60 ms/frame). 1 gives lowest streaming overhead; 4 gives higher throughput."
+  casc_chunk_t:
+    name: "Pass-2 cascaded chunk size (frames)"
+    description: "Pass-2 Cascaded Conformer chunk size. Pair chunk_t=1 with casc_chunk_t=4 and no_pass2_live enabled for fast utterance-end rescoring."
+  no_pass2_live:
+    name: "Defer Pass-2 until end of speech"
+    description: "Run Pass-2 Cascaded Conformer and beam search at AudioStop instead of concurrently during speech."
+  spoken_punct:
+    name: "Spoken punctuation"
+    description: "Convert spoken punctuation macros (e.g. period, comma, question-mark) to punctuation symbols."
+  no_rescore:
+    name: "Disable acoustic & LM rescoring"
+    description: "Skip LAS acoustic rescorer and Conformer LM rescorer at flush for slightly lower latency."
+  enhancer:
+    name: "Speech denoiser (VOICE_CLEANER)"
+    description: "auto follows the selected mode (off for continuous, on for short/natcon); on/off forces the mel-domain denoiser."
+  debug_logging:
+    name: "Debug logging"
+    description: "Enable verbose debug logs (including Pass-1 partials, gasr stderr, and timing metrics)."
+  extra_args:
+    name: "Extra gasr CLI flags"
+    description: "Optional additional flags passed verbatim to gasr (e.g. --prior-w 0.26 --domain 1)."
+network:
+  10300/tcp: "Wyoming STT TCP port"
