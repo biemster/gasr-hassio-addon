@@ -1,5 +1,7 @@
+ARG BUILD_FROM=ghcr.io/home-assistant/base-python:3.14-alpine3.24
+
 # Stage 1: Fetch static gasr binary + matching tools/, then export SODA en_us models (no C compiler)
-FROM python:3.12-slim AS builder
+FROM python:3.14-slim AS builder
 
 ARG TARGETARCH
 ARG BUILD_ARCH
@@ -45,10 +47,9 @@ RUN python3 /work/tools/export_conch.py /tmp/soda --output /tmp/conch_en_us.bin 
     rm -rf /tmp/soda
 
 # Stage 2: Home Assistant Alpine Python base image (S6-overlay v3 + Bashio, no C compiler)
-ARG BUILD_FROM=ghcr.io/home-assistant/base-python:3.14-alpine3.24
 FROM ${BUILD_FROM}
 
-ARG BUILD_VERSION="0.1.0"
+ARG BUILD_VERSION="1.0"
 ARG BUILD_ARCH
 
 RUN pip3 install --no-cache-dir --root-user-action=ignore "wyoming>=1.8,<2.0"
