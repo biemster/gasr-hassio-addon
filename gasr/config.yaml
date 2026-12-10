@@ -12,10 +12,16 @@ boot: auto
 homeassistant: "2023.8.0"
 discovery:
   - wyoming
+ingress: true
+ingress_port: 8099
+panel_icon: "mdi:microphone-settings"
+panel_title: "gasr Voice"
 ports:
   10300/tcp: null
+  8099/tcp: null
 ports_description:
   10300/tcp: "Wyoming TCP port (leave empty for internal discovery, or expose for external satellites)"
+  8099/tcp: "Voice enrollment & speaker policy Web UI (optional direct port outside HA Ingress)"
 watchdog: "tcp://[HOST]:[PORT:10300]"
 backup_exclude:
   - "models/*"
@@ -29,6 +35,18 @@ options:
   spoken_punct: false
   no_rescore: false
   enhancer: "auto"
+  prior_w: 0.26
+  domain: "auto"
+  stream_transcripts: false
+  internal_vad: false
+  ep: false
+  vad_rms: 0.0
+  silence_ms: 750
+  mic_gain: 0.0
+  prefers_auto_gain: true
+  prefers_noise_reduction: false
+  voice_match: false
+  vm_thresh: 50.0
   debug_logging: false
 schema:
   mode: "list(continuous|short|natcon)"
@@ -38,7 +56,20 @@ schema:
   spoken_punct: bool
   no_rescore: bool
   enhancer: "list(auto|on|off)"
+  prior_w: "float(0.0,1.0)"
+  domain: "list(auto|1|2|3|4)"
+  stream_transcripts: bool
+  internal_vad: bool
+  ep: bool
+  vad_rms: "float(0.0,10000.0)"
+  silence_ms: "int(100,5000)"
+  mic_gain: "float(0.0,20.0)"
+  prefers_auto_gain: bool
+  prefers_noise_reduction: bool
+  voice_match: bool
+  target_speaker: "str?"
+  allowed_speakers: "str?"
+  blocked_speakers: "str?"
+  vm_thresh: "float(0.0,1.0)"
   debug_logging: bool
   extra_args: "str?"
-# Uncomment once publishing prebuilt multi-arch images to GHCR:
-# image: "ghcr.io/biemster/{arch}-addon-gasr"

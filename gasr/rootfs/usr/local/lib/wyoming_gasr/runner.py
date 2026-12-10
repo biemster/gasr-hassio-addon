@@ -1,13 +1,13 @@
-"""Async subprocess wrapper streaming PCM audio into gasr --stdin --no-vad --jsonl."""
+"""Async subprocess wrapper streaming PCM audio into gasr --stdin --jsonl."""
 
 import asyncio
 import contextlib
 import json
 import logging
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable, Optional
 
-from .config import GasrConfig
+from .config import GasrConfig, SpeakerPolicy
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,13 +26,45 @@ class GasrResult:
     audio_s: Optional[float] = None
     elapsed_ms: Optional[float] = None
     rtf: Optional[float] = None
+    speaker: Optional[str] = None
+    speaker_score: Optional[float] = None
+    raw_final: dict = field(default_factory=dict)
+
+
+def _extract_speaker(payload: dict) -> tuple[Optional[str], Optional[float]]:
+    """Extract speaker name and cosine similarity from gasr final JSON."""
+    speaker = payload.get("speaker")
+    score = payload.get("speaker_cos")
+    if score is None:
+        score = payload.get("speaker_score")
+
+    if isinstance(speaker, str):
+        speaker = speaker.strip() or None
+    else:
+        speaker = None
+
+    try:
+        score_f = float(score) if score is not None else None
+    except (TypeError, ValueError):
+        score_f = None
+
+    return speaker, score_f
 
 
 class GasrSession:
     """Manages one streaming utterance piped to a gasr subprocess."""
 
-    def __init__(self, config: GasrConfig) -> None:
+    def __init__(
+        self,
+        config: GasrConfig,
+        policy: Optional[SpeakerPolicy] = None,
+        on_partial: Optional[Callable[[str], Awaitable[None]]] = None,
+        on_final: Optional[Callable[[GasrResult], Awaitable[None]]] = None,
+    ) -> None:
         self._config = config
+        self._policy = policy or config.effective_policy()
+        self._on_partial = on_partial
+        self._on_final = on_final
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._stdout_task: Optional[asyncio.Task[None]] = None
         self._stderr_task: Optional[asyncio.Task[None]] = None
@@ -40,10 +72,10 @@ class GasrSession:
         self._last_partial: str = ""
         self._stderr_lines: list[str] = []
         self._stdin_closed = False
+        self._final_notified = False
 
     async def start(self) -> None:
-        """Spawn the gasr subprocess and start async stdout/stderr readers."""
-        cmd = self._config.build_command()
+        cmd = self._config.build_command(self._policy)
         _LOGGER.debug("Spawning gasr: %s", cmd)
         self._proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -55,7 +87,6 @@ class GasrSession:
         self._stderr_task = asyncio.create_task(self._read_stderr())
 
     async def write_audio(self, pcm_bytes: bytes) -> None:
-        """Write raw 16 kHz mono s16le PCM bytes to gasr stdin."""
         if not pcm_bytes or self._proc is None or self._proc.stdin is None or self._stdin_closed:
             return
         try:
@@ -66,16 +97,12 @@ class GasrSession:
             self._stdin_closed = True
 
     async def finish(self, timeout: float = 60.0) -> GasrResult:
-        """Close stdin (EOF), wait for gasr to flush, and return the final transcript."""
         if self._proc is None:
             return GasrResult(text="")
 
-        if self._proc.stdin is not None and not self._stdin_closed:
-            self._stdin_closed = True
+        self._close_stdin_sync()
+        if self._proc.stdin is not None:
             with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
-                if self._proc.stdin.can_write_eof():
-                    self._proc.stdin.write_eof()
-                self._proc.stdin.close()
                 await self._proc.stdin.wait_closed()
 
         try:
@@ -89,20 +116,9 @@ class GasrSession:
             stderr_msg = "; ".join(self._stderr_lines[-5:]) or f"exit code {rc}"
             raise GasrProcessError(f"gasr failed ({rc}): {stderr_msg}")
 
-        if self._final_event is not None:
-            return GasrResult(
-                text=str(self._final_event.get("text") or "").strip(),
-                pass1=str(self._final_event.get("pass1") or "").strip(),
-                pass2=str(self._final_event.get("pass2") or "").strip(),
-                audio_s=self._final_event.get("audio_s"),
-                elapsed_ms=self._final_event.get("elapsed_ms"),
-                rtf=self._final_event.get("rtf"),
-            )
-
-        return GasrResult(text=self._last_partial.strip(), pass1=self._last_partial.strip())
+        return self._build_result()
 
     async def abort(self) -> None:
-        """Terminate and reap the subprocess on disconnect or cancellation."""
         if self._proc is not None and self._proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 self._proc.kill()
@@ -114,6 +130,30 @@ class GasrSession:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         self._proc = None
+
+    def _close_stdin_sync(self) -> None:
+        if self._proc is not None and self._proc.stdin is not None and not self._stdin_closed:
+            self._stdin_closed = True
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                if self._proc.stdin.can_write_eof():
+                    self._proc.stdin.write_eof()
+                self._proc.stdin.close()
+
+    def _build_result(self) -> GasrResult:
+        if self._final_event is not None:
+            speaker, score = _extract_speaker(self._final_event)
+            return GasrResult(
+                text=str(self._final_event.get("text") or "").strip(),
+                pass1=str(self._final_event.get("pass1") or "").strip(),
+                pass2=str(self._final_event.get("pass2") or "").strip(),
+                audio_s=self._final_event.get("audio_s"),
+                elapsed_ms=self._final_event.get("elapsed_ms"),
+                rtf=self._final_event.get("rtf"),
+                speaker=speaker,
+                speaker_score=score,
+                raw_final=self._final_event,
+            )
+        return GasrResult(text=self._last_partial.strip(), pass1=self._last_partial.strip())
 
     async def _wait_all(self) -> None:
         tasks = [t for t in (self._stdout_task, self._stderr_task) if t is not None]
@@ -139,10 +179,21 @@ class GasrSession:
 
             event_type = payload.get("type")
             if event_type == "partial":
-                self._last_partial = str(payload.get("pass1") or "")
-                _LOGGER.debug("gasr partial: %s", self._last_partial)
+                partial_text = str(payload.get("pass1") or "").strip()
+                if partial_text and partial_text != self._last_partial:
+                    self._last_partial = partial_text
+                    _LOGGER.debug("gasr partial: %s", partial_text)
+                    if self._on_partial is not None:
+                        await self._on_partial(partial_text)
             elif event_type == "final":
                 self._final_event = payload
+                _LOGGER.debug("gasr final JSON: %s", payload)
+                # In internal_vad mode, close stdin on first final so gasr exits cleanly
+                if self._config.internal_vad and not self._final_notified:
+                    self._final_notified = True
+                    self._close_stdin_sync()
+                    if self._on_final is not None:
+                        await self._on_final(self._build_result())
 
     async def _read_stderr(self) -> None:
         assert self._proc is not None and self._proc.stderr is not None

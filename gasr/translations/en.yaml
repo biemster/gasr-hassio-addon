@@ -1,30 +1,76 @@
 configuration:
   mode:
     name: "Pipeline mode"
-    description: "continuous: dictation/far-field (enhancer off). short: short voice commands (enhancer on). natcon: natural conversation (enhancer on, natcon vocab)."
+    description: "continuous: dictation/far-field. short: short voice commands (enhancer on). natcon: natural conversation (enhancer on, natcon vocab)."
   chunk_t:
     name: "Pass-1 chunk size (frames)"
-    description: "Pass-1 Conformer frames per step (60 ms/frame). 1 gives lowest streaming overhead; 4 gives higher throughput."
+    description: "Pass-1 Conformer frames per step (60 ms/frame)."
   casc_chunk_t:
     name: "Pass-2 cascaded chunk size (frames)"
-    description: "Pass-2 Cascaded Conformer chunk size. Pair chunk_t=1 with casc_chunk_t=4 and no_pass2_live enabled for fast utterance-end rescoring."
+    description: "Pass-2 Cascaded Conformer chunk size."
   no_pass2_live:
     name: "Defer Pass-2 until end of speech"
-    description: "Run Pass-2 Cascaded Conformer and beam search at AudioStop instead of concurrently during speech."
+    description: "Run Pass-2 Cascaded Conformer and beam search at utterance end."
   spoken_punct:
     name: "Spoken punctuation"
-    description: "Convert spoken punctuation macros (e.g. period, comma, question-mark) to punctuation symbols."
+    description: "Convert spoken punctuation macros (period, comma, question-mark) to symbols."
   no_rescore:
     name: "Disable acoustic & LM rescoring"
-    description: "Skip LAS acoustic rescorer and Conformer LM rescorer at flush for slightly lower latency."
+    description: "Skip LAS acoustic rescorer and Conformer LM rescorer at flush."
   enhancer:
     name: "Speech denoiser (VOICE_CLEANER)"
-    description: "auto follows the selected mode (off for continuous, on for short/natcon); on/off forces the mel-domain denoiser."
+    description: "auto follows mode; on/off forces the mel-domain denoiser."
+  prior_w:
+    name: "HAT ILM prior subtraction weight"
+    description: "Pass-2 Internal Language Model subtraction weight (default 0.26)."
+  domain:
+    name: "Encoder domain ID"
+    description: "auto follows mode (1=Voice Search/Farfield, 2=Hotquery/IME, 3=Telephony, 4=Caption)."
+  stream_transcripts:
+    name: "Stream partial transcripts (Wyoming)"
+    description: "Advertise supports_transcript_streaming=True and emit TranscriptStart/TranscriptChunk/TranscriptStop events. Keep off unless your client supports Wyoming transcript streaming."
+  internal_vad:
+    name: "Use gasr internal VAD"
+    description: "Sets requires_external_vad=False and runs gasr with --vad instead of --no-vad. Warning: HA does not emit STT_VAD_END events to satellites when external VAD is disabled."
+  ep:
+    name: "Neural endpointer (--ep)"
+    description: "Enable SODA neural endpointer for early endpointing when internal_vad is enabled."
+  vad_rms:
+    name: "VAD RMS threshold"
+    description: "Fixed speech RMS threshold for internal_vad (0 = auto-calibrated)."
+  silence_ms:
+    name: "Trailing silence (ms)"
+    description: "Silence duration before internal_vad flushes the utterance."
+  mic_gain:
+    name: "Mic gain multiplier"
+    description: "Fixed PCM gain multiplier when internal_vad is enabled (0 = auto speech-gated AGC)."
+  prefers_auto_gain:
+    name: "Client prefers auto gain"
+    description: "Advertises prefers_auto_gain_enabled in Wyoming Info to ask satellites/HA to apply AGC."
+  prefers_noise_reduction:
+    name: "Client prefers noise reduction"
+    description: "Advertises prefers_noise_reduction_enabled in Wyoming Info. Recommended off when using gasr's VOICE_CLEANER or speaker matching."
+  voice_match:
+    name: "Enable speaker matching (--voice-match)"
+    description: "Match incoming speech against /data/enrollment/speakers.db and include speaker identity in logs/policy checks."
+  target_speaker:
+    name: "Target speaker (--target-speaker)"
+    description: "Match a specific enrolled voice from frame 0 to improve voice enhancer accuracy and focus on that speaker."
+  allowed_speakers:
+    name: "Allowed speakers (lock-in)"
+    description: "Comma-separated enrolled speaker names allowed to execute commands (empty = allow all). Unmatched/other speakers return an empty transcript."
+  blocked_speakers:
+    name: "Blocked speakers (lock-out)"
+    description: "Comma-separated speaker names whose commands are rejected (returns empty transcript)."
+  vm_thresh:
+    name: "Voice-match cosine threshold (--vm-thresh)"
+    description: "Minimum cosine similarity (0.0–1.0, default 0.50) required for --voice-match identification."
   debug_logging:
     name: "Debug logging"
-    description: "Enable verbose debug logs (including Pass-1 partials, gasr stderr, and timing metrics)."
+    description: "Enable verbose logs (Pass-1 partials, gasr stderr, raw JSONL, and RTF timings)."
   extra_args:
     name: "Extra gasr CLI flags"
-    description: "Optional additional flags passed verbatim to gasr (e.g. --prior-w 0.26 --domain 1)."
+    description: "Additional flags passed verbatim to gasr."
 network:
   10300/tcp: "Wyoming STT TCP port"
+  8099/tcp: "Voice enrollment & policy Web UI"

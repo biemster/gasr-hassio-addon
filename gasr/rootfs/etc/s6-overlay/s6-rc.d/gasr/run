@@ -1,19 +1,25 @@
 #!/command/with-contenv bashio
 # shellcheck shell=bash
 # ==============================================================================
-# Start the wyoming_gasr Wyoming STT server
+# Start wyoming_gasr (Wyoming STT server + Ingress Web UI)
 # ==============================================================================
 declare -a args
 
-# Support both Supervisor (Bashio) and standalone `docker run` testing
 if [[ -n "${SUPERVISOR_TOKEN:-}" ]]; then
     MODE="$(bashio::config 'mode')"
     CHUNK_T="$(bashio::config 'chunk_t')"
     CASC_CHUNK_T="$(bashio::config 'casc_chunk_t')"
     ENHANCER="$(bashio::config 'enhancer')"
+    PRIOR_W="$(bashio::config 'prior_w')"
+    DOMAIN="$(bashio::config 'domain')"
+    VAD_RMS="$(bashio::config 'vad_rms')"
+    SILENCE_MS="$(bashio::config 'silence_ms')"
+    MIC_GAIN="$(bashio::config 'mic_gain')"
+    VM_THRESH="$(bashio::config 'vm_thresh')"
 
     args=(
         --uri "tcp://0.0.0.0:10300"
+        --web-port 8099
         --gasr-bin "/usr/local/bin/gasr"
         --model-dir "/models"
         --data-dir "/data"
@@ -21,34 +27,50 @@ if [[ -n "${SUPERVISOR_TOKEN:-}" ]]; then
         --chunk-t "${CHUNK_T}"
         --casc-chunk-t "${CASC_CHUNK_T}"
         --enhancer "${ENHANCER}"
+        --prior-w "${PRIOR_W}"
+        --domain "${DOMAIN}"
+        --vad-rms "${VAD_RMS}"
+        --silence-ms "${SILENCE_MS}"
+        --mic-gain "${MIC_GAIN}"
+        --vm-thresh "${VM_THRESH}"
     )
 
-    if bashio::config.true 'no_pass2_live'; then
-        args+=(--no-pass2-live)
+    if bashio::config.true 'no_pass2_live'; then args+=(--no-pass2-live); fi
+    if bashio::config.true 'spoken_punct'; then args+=(--spoken-punct); fi
+    if bashio::config.true 'no_rescore'; then args+=(--no-rescore); fi
+    if bashio::config.true 'stream_transcripts'; then args+=(--stream-transcripts); fi
+    if bashio::config.true 'internal_vad'; then args+=(--internal-vad); fi
+    if bashio::config.true 'ep'; then args+=(--ep); fi
+    if bashio::config.true 'prefers_auto_gain'; then args+=(--prefers-auto-gain); fi
+    if bashio::config.true 'prefers_noise_reduction'; then args+=(--prefers-noise-reduction); fi
+    if bashio::config.true 'voice_match'; then args+=(--voice-match); fi
+    if bashio::config.true 'debug_logging'; then args+=(--debug); fi
+
+    if bashio::config.has_value 'target_speaker'; then
+        args+=(--target-speaker "$(bashio::config 'target_speaker')")
     fi
-    if bashio::config.true 'spoken_punct'; then
-        args+=(--spoken-punct)
+    if bashio::config.has_value 'allowed_speakers'; then
+        args+=(--allowed-speakers "$(bashio::config 'allowed_speakers')")
     fi
-    if bashio::config.true 'no_rescore'; then
-        args+=(--no-rescore)
-    fi
-    if bashio::config.true 'debug_logging'; then
-        args+=(--debug)
+    if bashio::config.has_value 'blocked_speakers'; then
+        args+=(--blocked-speakers "$(bashio::config 'blocked_speakers')")
     fi
     if bashio::config.has_value 'extra_args'; then
         args+=(--extra-args "$(bashio::config 'extra_args')")
     fi
 
-    bashio::log.info "Starting gasr Wyoming server (mode=${MODE}, chunk_t=${CHUNK_T}, casc_chunk_t=${CASC_CHUNK_T}, enhancer=${ENHANCER})..."
+    bashio::log.info "Starting gasr Wyoming server (mode=${MODE}, enhancer=${ENHANCER}, voice_match=$(bashio::config 'voice_match'))..."
 else
     args=(
         --uri "tcp://0.0.0.0:10300"
+        --web-port 8099
         --gasr-bin "/usr/local/bin/gasr"
         --model-dir "/models"
         --data-dir "/data"
         --no-pass2-live
+        --prefers-auto-gain
     )
-    echo "[INFO] Starting gasr Wyoming server in standalone mode..."
+    echo "[INFO] Starting gasr Wyoming server in standalone mode (Wyoming :10300, Web UI :8099)..."
 fi
 
 exec python3 -m wyoming_gasr "${args[@]}"

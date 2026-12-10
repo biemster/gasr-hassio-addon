@@ -8,6 +8,8 @@ ARG BUILD_ARCH
 ARG GITHUB_REPO=biemster/gasr
 ARG GASR_VERSION=latest
 
+EXPOSE 10300 8099
+
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \
     pip install --no-cache-dir numpy marisa-trie
