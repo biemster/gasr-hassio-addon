@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- fix initial value of vm_thresh parameter
+
 ## 1.0
 
 - Initial release wrapping `gasr` (SODA `en_us` Conformer-Transducer) as a Home Assistant Wyoming STT add-on (`amd64` and `aarch64`).

@@ -1,5 +1,5 @@
 name: "gasr"
-version: "1.0"
+version: "1.0.1"
 slug: "gasr"
 description: "Fast, pure-C11 local English speech-to-text using SODA Conformer-Transducer over Wyoming"
 url: "https://github.com/biemster/gasr"
@@ -18,10 +18,8 @@ panel_icon: "mdi:microphone-settings"
 panel_title: "gasr Voice"
 ports:
   10300/tcp: null
-  8099/tcp: null
 ports_description:
   10300/tcp: "Wyoming TCP port (leave empty for internal discovery, or expose for external satellites)"
-  8099/tcp: "Voice enrollment & speaker policy Web UI (optional direct port outside HA Ingress)"
 watchdog: "tcp://[HOST]:[PORT:10300]"
 backup_exclude:
   - "models/*"
@@ -46,7 +44,7 @@ options:
   prefers_auto_gain: true
   prefers_noise_reduction: false
   voice_match: false
-  vm_thresh: 50.0
+  vm_thresh: 0.5
   debug_logging: false
 schema:
   mode: "list(continuous|short|natcon)"
