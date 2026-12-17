@@ -1,5 +1,5 @@
 name: "gasr"
-version: "1.0.3"
+version: "1.0.4"
 slug: "gasr"
 description: "Fast, pure-C11 local English speech-to-text using SODA Conformer-Transducer over Wyoming"
 url: "https://github.com/biemster/gasr"

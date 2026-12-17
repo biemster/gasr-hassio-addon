@@ -294,6 +294,7 @@ liveStartBtn.onclick = async () => {
     liveTimerEl.textContent = ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
   }, 100);
 
+  let committedText = '';
   liveState = { ws, stream, ctx, src, proc, timerId, stopped: false };
 
   proc.onaudioprocess = e => {
@@ -327,10 +328,15 @@ liveStartBtn.onclick = async () => {
     try { msg = JSON.parse(ev.data); } catch { return; }
 
     if (msg.type === 'partial') {
-      liveBox.value = msg.text || '';
+      const p = msg.text || '';
+      liveBox.value = committedText ? (p ? `${committedText} ${p}` : committedText) : p;
       liveMeta.textContent = 'Streaming Pass-1...';
     } else if (msg.type === 'final') {
-      liveBox.value = msg.text || '';
+      const t = msg.text || '';
+      if (t) {
+        committedText = committedText ? `${committedText} ${t}` : t;
+      }
+      liveBox.value = committedText;
       const parts = [];
       if (msg.speaker) {
         const cos = msg.speaker_cos != null ? ` (cos=${Number(msg.speaker_cos).toFixed(2)})` : '';
@@ -649,10 +655,10 @@ def start_web_server(
 
             ws_lock = threading.Lock()
             policy = config.effective_policy()
-            cmd = config.build_command(policy)
+            cmd = config.build_command(policy, force_vad=True)
             if "--langid" not in cmd:
                 cmd.append("--langid")
-            _LOGGER.debug("Live WebSocket test spawning gasr (PTY stdout): %s", cmd)
+            _LOGGER.debug("Live WebSocket test spawning gasr (PTY stdout, --vad): %s", cmd)
 
             master_fd, slave_fd = pty.openpty()
             with contextlib.suppress(termios.error):
@@ -703,6 +709,7 @@ def start_web_server(
                         state["last_partial"] = text
                         _send_ws_json(self.wfile, ws_lock, {"type": "partial", "text": text})
                 elif mtype == "final":
+                    state["last_partial"] = ""
                     speaker = msg.get("speaker")
                     speaker = (
                         speaker.strip()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Enable VAD for partial transcripts in Live Stream Test
+
 ## 1.0.3
 
 - attach gasr stdout to pseudo terminal for partial transcripts

@@ -214,13 +214,18 @@ class GasrConfig:
         self.enrollment_dir.mkdir(parents=True, exist_ok=True)
         self.policy_path.write_text(json.dumps(policy.to_dict(), indent=2), encoding="utf-8")
 
-    def build_command(self, policy: Optional[SpeakerPolicy] = None) -> List[str]:
+    def build_command(
+        self,
+        policy: Optional[SpeakerPolicy] = None,
+        force_vad: Optional[bool] = None,
+    ) -> List[str]:
         pol = policy or self.effective_policy()
+        use_vad = self.internal_vad if force_vad is None else force_vad
         cmd = [
             str(self.binary_path),
             str(self.resolve_model_dir()),
             "--stdin",
-            "--vad" if self.internal_vad else "--no-vad",
+            "--vad" if use_vad else "--no-vad",
             "--jsonl",
             "--mode",
             self.mode,
@@ -244,7 +249,7 @@ class GasrConfig:
         elif self.enhancer == "off":
             cmd.append("--no-enhancer")
 
-        if self.internal_vad:
+        if use_vad:
             if self.ep:
                 cmd.append("--ep")
             if self.vad_rms > 0:
