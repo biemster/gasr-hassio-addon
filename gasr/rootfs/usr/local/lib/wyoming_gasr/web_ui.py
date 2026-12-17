@@ -1,35 +1,43 @@
-"""Zero-dependency Ingress Web UI for browser, WAV, and satellite enrollment."""
+"""Zero-dependency Ingress Web UI for live streaming test, enrollment, and speaker policy."""
 
+import base64
+import contextlib
+import hashlib
 import json
 import logging
 import re
+import struct
+import subprocess
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .config import GasrConfig, SpeakerPolicy
-from .enrollment import delete_speaker, enroll_wav_bytes, list_speakers
+from .enrollment import delete_speaker, enroll_wav_bytes, extract_langid, list_speakers
 
 _LOGGER = logging.getLogger(__name__)
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 _HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>gasr Voice Enrollment &amp; Policy</title>
+<title>gasr Voice Console</title>
 <style>
   :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
   body { max-width: 780px; margin: 1.5rem auto; padding: 0 1rem; line-height: 1.45; }
   section { border: 1px solid #8884; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
   h1, h2 { margin-top: 0; }
   label { display: block; margin: .6rem 0 .25rem; font-weight: 600; }
-  input[type=text], input[type=number] {
-    width: 100%; box-sizing: border-box; padding: .45rem .6rem;
-    border-radius: 6px; border: 1px solid #8886;
+  input[type=text], input[type=number], textarea {
+    width: 100%; box-sizing: border-box; padding: .5rem .65rem;
+    border-radius: 6px; border: 1px solid #8886; font-family: inherit; font-size: 1rem;
   }
+  textarea { resize: vertical; line-height: 1.4; }
   button {
     padding: .45rem .9rem; border-radius: 6px; border: 1px solid #8886;
     cursor: pointer; margin-right: .4rem; margin-top: .5rem;
@@ -44,15 +52,28 @@ _HTML = """<!doctype html>
     display: inline-flex; align-items: center; gap: .4rem;
     padding: .25rem .6rem; border: 1px solid #8886; border-radius: 999px; margin: .2rem;
   }
+  .meta { margin-top: .5rem; font-size: .9rem; opacity: .85; min-height: 1.2em; }
   pre { background: #8882; padding: .6rem; border-radius: 6px; overflow-x: auto; font-size: .85rem; }
   #status { font-weight: 600; margin-top: .6rem; min-height: 1.2em; }
 </style>
 </head>
 <body>
-  <h1>gasr Voice Enrollment &amp; Access Control</h1>
+  <h1>gasr Voice Console</h1>
 
   <section>
-    <h2>1. Enroll Voice</h2>
+    <h2>1. Live Streaming Test (Real-Time Partials)</h2>
+    <div class="row">
+      <button id="liveStartBtn" type="button">Start Live Test</button>
+      <button id="liveStopBtn" type="button" disabled>Stop</button>
+      <span id="liveTimer"></span>
+    </div>
+    <label for="liveBox">Live transcript</label>
+    <textarea id="liveBox" rows="4" readonly placeholder="Click 'Start Live Test' and speak — Pass-1 words will stream here in real time..."></textarea>
+    <div id="liveMeta" class="meta"></div>
+  </section>
+
+  <section>
+    <h2>2. Enroll Voice</h2>
     <label for="spName">Speaker name (letters, digits, <code>_</code>, <code>-</code>)</label>
     <input id="spName" type="text" placeholder="e.g. alice" />
 
@@ -81,12 +102,12 @@ _HTML = """<!doctype html>
   </section>
 
   <section>
-    <h2>2. Enrolled Speakers</h2>
+    <h2>3. Enrolled Speakers</h2>
     <div id="speakers">Loading...</div>
   </section>
 
   <section>
-    <h2>3. Speaker Policy (Applies Instantly)</h2>
+    <h2>4. Speaker Policy (Applies Instantly)</h2>
     <label><input id="voiceMatch" type="checkbox" /> Enable <code>--voice-match</code></label>
     <label for="targetSpeaker">Target speaker (<code>--target-speaker</code>, conditions <code>VOICE_CLEANER</code> from frame 0)</label>
     <input id="targetSpeaker" type="text" placeholder="empty = none" />
@@ -113,7 +134,14 @@ const cancelBtn = document.getElementById('cancelRecBtn');
 const satBtn = document.getElementById('satEnrollBtn');
 const satCancelBtn = document.getElementById('satCancelBtn');
 
+const liveStartBtn = document.getElementById('liveStartBtn');
+const liveStopBtn = document.getElementById('liveStopBtn');
+const liveTimerEl = document.getElementById('liveTimer');
+const liveBox = document.getElementById('liveBox');
+const liveMeta = document.getElementById('liveMeta');
+
 let recState = null;
+let liveState = null;
 let pollTimer = null;
 let lastSeenResultSeq = null;
 
@@ -203,6 +231,153 @@ async function refresh() {
   }
 }
 
+/* ---- Live Streaming Test (WebSocket -> gasr --stdin --jsonl --langid) ---- */
+async function teardownLiveMic() {
+  if (!liveState) return;
+  const st = liveState;
+  clearInterval(st.timerId);
+  if (st.proc) st.proc.disconnect();
+  if (st.src) st.src.disconnect();
+  if (st.stream) st.stream.getTracks().forEach(t => t.stop());
+  if (st.ctx && st.ctx.state !== 'closed') await st.ctx.close();
+  st.proc = null;
+  st.src = null;
+  st.stream = null;
+  st.ctx = null;
+  liveTimerEl.textContent = '';
+}
+
+function resetLiveButtons() {
+  liveStartBtn.disabled = false;
+  liveStopBtn.disabled = true;
+}
+
+liveStartBtn.onclick = async () => {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    liveMeta.textContent = 'Browser mic requires HTTPS or localhost.';
+    return;
+  }
+  liveBox.value = '';
+  liveMeta.textContent = 'Connecting...';
+  liveStartBtn.disabled = true;
+  liveStopBtn.disabled = false;
+
+  const baseHref = window.location.href.endsWith('/') ? window.location.href : window.location.href + '/';
+  const wsUrl = new URL('api/live/ws', baseHref);
+  wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+
+  let stream, ctx, ws;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    ctx = new AudioContext();
+    await ctx.resume();
+    ws = new WebSocket(wsUrl.toString());
+    ws.binaryType = 'arraybuffer';
+  } catch (err) {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    if (ctx && ctx.state !== 'closed') await ctx.close();
+    liveMeta.textContent = 'Failed to start: ' + err.message;
+    resetLiveButtons();
+    return;
+  }
+
+  const ratio = ctx.sampleRate / 16000;
+  let cursor = 0.0;
+  let prevSample = 0.0;
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const startedAt = Date.now();
+  const timerId = setInterval(() => {
+    liveTimerEl.textContent = ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
+  }, 100);
+
+  liveState = { ws, stream, ctx, src, proc, timerId, stopped: false };
+
+  proc.onaudioprocess = e => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const input = e.inputBuffer.getChannelData(0);
+    const out = [];
+    while (cursor < input.length) {
+      const idx = Math.floor(cursor);
+      const frac = cursor - idx;
+      const s0 = idx < 0 ? prevSample : input[idx];
+      const s1 = idx + 1 < input.length ? input[idx + 1] : input[input.length - 1];
+      const s = Math.max(-1, Math.min(1, s0 * (1 - frac) + s1 * frac));
+      out.push(s < 0 ? s * 0x8000 : s * 0x7fff);
+      cursor += ratio;
+    }
+    cursor -= input.length;
+    prevSample = input[input.length - 1];
+    if (out.length) {
+      ws.send(new Int16Array(out).buffer);
+    }
+  };
+
+  ws.onopen = () => {
+    src.connect(proc);
+    proc.connect(ctx.destination);
+    liveMeta.textContent = 'Listening — speak now...';
+  };
+
+  ws.onmessage = async ev => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+
+    if (msg.type === 'partial') {
+      liveBox.value = msg.text || '';
+      liveMeta.textContent = 'Streaming Pass-1...';
+    } else if (msg.type === 'final') {
+      liveBox.value = msg.text || '';
+      const parts = [];
+      if (msg.speaker) {
+        const cos = msg.speaker_cos != null ? ` (cos=${Number(msg.speaker_cos).toFixed(2)})` : '';
+        parts.push(`Speaker: ${msg.speaker}${cos}`);
+      }
+      if (msg.allowed === false) parts.push('POLICY: BLOCKED');
+      if (msg.lang) {
+        const pct = msg.lang_prob != null ? ` (${Math.round(Number(msg.lang_prob) * 100)}%)` : '';
+        parts.push(`Lang: ${msg.lang}${pct}`);
+      }
+      if (msg.audio_s != null) parts.push(`Audio: ${Number(msg.audio_s).toFixed(2)}s`);
+      if (msg.elapsed_ms != null) parts.push(`Time: ${Number(msg.elapsed_ms).toFixed(0)}ms`);
+      if (msg.rtf != null) parts.push(`RTF: ${Number(msg.rtf).toFixed(3)}`);
+      liveMeta.textContent = parts.length ? parts.join(' | ') : 'Finalized.';
+    } else if (msg.type === 'error') {
+      liveMeta.textContent = 'Error: ' + msg.error;
+    } else if (msg.type === 'done') {
+      await teardownLiveMic();
+      liveState = null;
+      resetLiveButtons();
+    }
+  };
+
+  ws.onerror = () => {
+    liveMeta.textContent = 'WebSocket error.';
+  };
+
+  ws.onclose = async () => {
+    await teardownLiveMic();
+    liveState = null;
+    resetLiveButtons();
+  };
+};
+
+liveStopBtn.onclick = async () => {
+  if (!liveState || liveState.stopped) return;
+  liveState.stopped = true;
+  liveStopBtn.disabled = true;
+  liveMeta.textContent = 'Finalizing Pass-2...';
+  const ws = liveState.ws;
+  await teardownLiveMic();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ cmd: 'stop' }));
+  } else {
+    liveState = null;
+    resetLiveButtons();
+  }
+};
+
+/* ---- Speaker Policy & Enrollment ---- */
 async function savePolicy() {
   const splitCsv = v => v.split(',').map(x => x.trim()).filter(Boolean);
   const body = {
@@ -363,6 +538,77 @@ refresh();
 """
 
 
+def _read_exact(rfile, n: int) -> Optional[bytes]:
+    if n == 0:
+        return b""
+    chunks = bytearray()
+    while len(chunks) < n:
+        part = rfile.read(n - len(chunks))
+        if not part:
+            return None
+        chunks.extend(part)
+    return bytes(chunks)
+
+
+def _read_ws_frame(rfile) -> Optional[Tuple[int, bytes]]:
+    header = _read_exact(rfile, 2)
+    if header is None:
+        return None
+    b0, b1 = header[0], header[1]
+    opcode = b0 & 0x0F
+    masked = (b1 >> 7) & 1
+    length = b1 & 0x7F
+    if length == 126:
+        ext = _read_exact(rfile, 2)
+        if ext is None:
+            return None
+        (length,) = struct.unpack("!H", ext)
+    elif length == 127:
+        ext = _read_exact(rfile, 8)
+        if ext is None:
+            return None
+        (length,) = struct.unpack("!Q", ext)
+
+    if length > 1_048_576:
+        return None
+
+    mask = _read_exact(rfile, 4) if masked else None
+    if masked and mask is None:
+        return None
+
+    payload = _read_exact(rfile, length)
+    if payload is None:
+        return None
+
+    if mask is not None:
+        payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+    return opcode, payload
+
+
+def _send_ws_frame(wfile, lock: threading.Lock, opcode: int, payload: bytes) -> None:
+    length = len(payload)
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    if length < 126:
+        header.append(length)
+    elif length < 65536:
+        header.append(126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(127)
+        header.extend(struct.pack("!Q", length))
+
+    with lock:
+        wfile.write(header)
+        if payload:
+            wfile.write(payload)
+        wfile.flush()
+
+
+def _send_ws_json(wfile, lock: threading.Lock, payload: dict) -> None:
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+        _send_ws_frame(wfile, lock, 0x1, json.dumps(payload).encode("utf-8"))
+
+
 def start_web_server(
     config: GasrConfig, host: str = "0.0.0.0", port: int = 8099
 ) -> ThreadingHTTPServer:
@@ -378,8 +624,160 @@ def start_web_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _handle_live_ws(self) -> None:
+            ws_key = self.headers.get("Sec-WebSocket-Key")
+            if not ws_key:
+                self.send_error(HTTPStatus.BAD_REQUEST, "Missing Sec-WebSocket-Key")
+                return
+
+            accept = base64.b64encode(
+                hashlib.sha1((ws_key.strip() + _WS_MAGIC).encode("ascii")).digest()
+            ).decode("ascii")
+            self.wfile.write(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode("ascii")
+            )
+            self.wfile.flush()
+            self.close_connection = True
+
+            ws_lock = threading.Lock()
+            policy = config.effective_policy()
+            cmd = config.build_command(policy)
+            if "--langid" not in cmd:
+                cmd.append("--langid")
+            _LOGGER.debug("Live WebSocket test spawning gasr: %s", cmd)
+
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                )
+            except Exception as err:
+                _send_ws_json(self.wfile, ws_lock, {"type": "error", "error": str(err)})
+                _send_ws_json(self.wfile, ws_lock, {"type": "done"})
+                return
+
+            stderr_lines: list[str] = []
+
+            def read_stderr() -> None:
+                assert proc.stderr is not None
+                for raw in proc.stderr:
+                    line = raw.decode("utf-8", errors="replace").rstrip()
+                    if line:
+                        stderr_lines.append(line)
+                        _LOGGER.debug("Live test gasr stderr: %s", line)
+
+            def read_stdout() -> None:
+                assert proc.stdout is not None
+                last_partial = ""
+                for raw in proc.stdout:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+
+                    mtype = msg.get("type")
+                    if mtype == "partial":
+                        text = str(msg.get("pass1") or "").strip()
+                        if text != last_partial:
+                            last_partial = text
+                            _send_ws_json(self.wfile, ws_lock, {"type": "partial", "text": text})
+                    elif mtype == "final":
+                        speaker = msg.get("speaker")
+                        speaker = (
+                            speaker.strip()
+                            if isinstance(speaker, str) and speaker.strip()
+                            else None
+                        )
+                        cos = msg.get("speaker_cos")
+                        allowed = policy.is_speaker_allowed(speaker, cos)
+                        lang, lang_prob = extract_langid(msg)
+                        _send_ws_json(
+                            self.wfile,
+                            ws_lock,
+                            {
+                                "type": "final",
+                                "text": str(msg.get("text") or "").strip(),
+                                "pass1": str(msg.get("pass1") or "").strip(),
+                                "pass2": str(msg.get("pass2") or "").strip(),
+                                "speaker": speaker,
+                                "speaker_cos": cos,
+                                "allowed": allowed,
+                                "lang": lang,
+                                "lang_prob": lang_prob,
+                                "audio_s": msg.get("audio_s"),
+                                "elapsed_ms": msg.get("elapsed_ms"),
+                                "rtf": msg.get("rtf"),
+                            },
+                        )
+
+                rc = proc.wait()
+                if rc != 0:
+                    err_txt = "; ".join(stderr_lines[-5:]) or f"gasr exited with code {rc}"
+                    _send_ws_json(self.wfile, ws_lock, {"type": "error", "error": err_txt})
+                _send_ws_json(self.wfile, ws_lock, {"type": "done"})
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                    _send_ws_frame(self.wfile, ws_lock, 0x8, b"")
+
+            t_err = threading.Thread(target=read_stderr, daemon=True)
+            t_out = threading.Thread(target=read_stdout, daemon=True)
+            t_err.start()
+            t_out.start()
+
+            try:
+                while True:
+                    frame = _read_ws_frame(self.rfile)
+                    if frame is None:
+                        break
+                    opcode, payload = frame
+                    if opcode == 0x8:  # Close
+                        break
+                    if opcode == 0x9:  # Ping
+                        with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                            _send_ws_frame(self.wfile, ws_lock, 0xA, payload)
+                    elif opcode == 0x2:  # Binary 16kHz s16le PCM
+                        if proc.stdin is not None and not proc.stdin.closed:
+                            try:
+                                proc.stdin.write(payload)
+                                proc.stdin.flush()
+                            except (BrokenPipeError, OSError):
+                                pass
+                    elif opcode == 0x1:  # Text control
+                        try:
+                            ctrl = json.loads(payload.decode("utf-8", errors="replace"))
+                        except json.JSONDecodeError:
+                            ctrl = {}
+                        if ctrl.get("cmd") == "stop":
+                            if proc.stdin is not None and not proc.stdin.closed:
+                                with contextlib.suppress(BrokenPipeError, OSError):
+                                    proc.stdin.close()
+                            break
+            finally:
+                if proc.stdin is not None and not proc.stdin.closed:
+                    with contextlib.suppress(BrokenPipeError, OSError):
+                        proc.stdin.close()
+                t_out.join(timeout=60.0)
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                t_err.join(timeout=2.0)
+
         def do_GET(self) -> None:
             path = urlparse(self.path).path
+            if path == "/api/live/ws" and "websocket" in (self.headers.get("Upgrade") or "").lower():
+                self._handle_live_ws()
+                return
+
             if path in ("", "/"):
                 body = _HTML.encode("utf-8")
                 self.send_response(HTTPStatus.OK)

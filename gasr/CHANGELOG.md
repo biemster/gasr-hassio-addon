@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- Add streaming test to gasr Voice Ingress web UI
+
 ## 1.0.1
 
 - fix initial value of vm_thresh parameter

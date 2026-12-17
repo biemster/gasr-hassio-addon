@@ -51,7 +51,7 @@ RUN python3 /work/tools/export_conch.py /tmp/soda --output /tmp/conch_en_us.bin 
 # Stage 2: Home Assistant Alpine Python base image (S6-overlay v3 + Bashio, no C compiler)
 FROM ${BUILD_FROM}
 
-ARG BUILD_VERSION="1.0.1"
+ARG BUILD_VERSION="1.0.2"
 ARG BUILD_ARCH
 
 RUN pip3 install --no-cache-dir --root-user-action=ignore "wyoming>=1.8,<2.0"

@@ -359,6 +359,8 @@ class GasrConfig:
             "--wav",
             str(wav_path),
             "--langid",
+            "--no-pass2-live",
+            "--no-rescore",
         ]
         if jsonl:
             cmd.append("--jsonl")

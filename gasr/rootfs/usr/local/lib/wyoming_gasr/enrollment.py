@@ -44,6 +44,39 @@ def pcm16_to_wav_bytes(
     return buf.getvalue()
 
 
+def extract_langid(payload: dict) -> Tuple[Optional[str], Optional[float]]:
+    """Extract top (lang, prob) from a gasr JSONL final object."""
+    val = payload.get("langid")
+    if isinstance(val, list) and val:
+        dict_items = [x for x in val if isinstance(x, dict) and x.get("lang")]
+        if dict_items:
+            best = max(dict_items, key=lambda x: float(x.get("prob") or 0.0))
+            lang = normalize_lang(str(best["lang"]))
+            prob = best.get("prob")
+            try:
+                return lang, (float(prob) if prob is not None else None)
+            except (TypeError, ValueError):
+                return lang, None
+        first = val[0]
+        if isinstance(first, str) and first.strip():
+            return normalize_lang(first), None
+
+    for key in ("langid", "best_lang", "top_lang", "locale", "language", "lang"):
+        v = payload.get(key)
+        if isinstance(v, dict):
+            code = v.get("lang") or v.get("locale") or v.get("code")
+            if isinstance(code, str) and code.strip():
+                prob = v.get("prob")
+                try:
+                    return normalize_lang(code), (float(prob) if prob is not None else None)
+                except (TypeError, ValueError):
+                    return normalize_lang(code), None
+        if isinstance(v, str) and v.strip():
+            return normalize_lang(v), None
+
+    return None, None
+
+
 def detect_langid(config: GasrConfig, wav_path: Path) -> Optional[str]:
     """Run gasr --langid on a temporary WAV file and extract the best locale."""
     for use_jsonl in (True, False):
@@ -62,7 +95,6 @@ def detect_langid(config: GasrConfig, wav_path: Path) -> Optional[str]:
         if res.returncode != 0:
             continue
 
-        combined = "\n".join(filter(None, [res.stdout, res.stderr]))
         for line in res.stdout.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -71,13 +103,11 @@ def detect_langid(config: GasrConfig, wav_path: Path) -> Optional[str]:
                 payload = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            for key in ("langid", "best_lang", "top_lang", "locale", "language", "lang"):
-                val = payload.get(key)
-                if isinstance(val, dict):
-                    val = val.get("lang") or val.get("locale") or val.get("code")
-                if isinstance(val, str) and val.strip():
-                    return normalize_lang(val)
+            lang, _ = extract_langid(payload)
+            if lang:
+                return lang
 
+        combined = "\n".join(filter(None, [res.stdout, res.stderr]))
         if m := _LANG_KV_RE.search(combined):
             return normalize_lang(m.group(1))
         if m := _LANG_PAIR_RE.search(combined):
