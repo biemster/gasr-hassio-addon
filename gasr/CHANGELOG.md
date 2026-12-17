@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3
+
+- attach gasr stdout to pseudo terminal for partial transcripts
+
 ## 1.0.2
 
 - Add streaming test to gasr Voice Ingress web UI

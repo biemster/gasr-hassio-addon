@@ -1,5 +1,8 @@
 """Zero-dependency Ingress Web UI for live streaming test, enrollment, and speaker policy."""
 
+import os
+import pty
+import termios
 import base64
 import contextlib
 import hashlib
@@ -649,20 +652,34 @@ def start_web_server(
             cmd = config.build_command(policy)
             if "--langid" not in cmd:
                 cmd.append("--langid")
-            _LOGGER.debug("Live WebSocket test spawning gasr: %s", cmd)
+            _LOGGER.debug("Live WebSocket test spawning gasr (PTY stdout): %s", cmd)
+
+            master_fd, slave_fd = pty.openpty()
+            with contextlib.suppress(termios.error):
+                attrs = termios.tcgetattr(slave_fd)
+                attrs[1] &= ~termios.OPOST
+                attrs[3] &= ~termios.ECHO
+                termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
 
             try:
                 proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
+                    stdout=slave_fd,
                     stderr=subprocess.PIPE,
                     bufsize=0,
+                    close_fds=True,
                 )
             except Exception as err:
+                with contextlib.suppress(OSError):
+                    os.close(slave_fd)
+                    os.close(master_fd)
                 _send_ws_json(self.wfile, ws_lock, {"type": "error", "error": str(err)})
                 _send_ws_json(self.wfile, ws_lock, {"type": "done"})
                 return
+            finally:
+                with contextlib.suppress(OSError):
+                    os.close(slave_fd)
 
             stderr_lines: list[str] = []
 
@@ -674,52 +691,74 @@ def start_web_server(
                         stderr_lines.append(line)
                         _LOGGER.debug("Live test gasr stderr: %s", line)
 
-            def read_stdout() -> None:
-                assert proc.stdout is not None
-                last_partial = ""
-                for raw in proc.stdout:
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    try:
-                        msg = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+            def handle_json_line(line: str, state: dict) -> None:
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    return
+                mtype = msg.get("type")
+                if mtype == "partial":
+                    text = str(msg.get("pass1") or "").strip()
+                    if text != state["last_partial"]:
+                        state["last_partial"] = text
+                        _send_ws_json(self.wfile, ws_lock, {"type": "partial", "text": text})
+                elif mtype == "final":
+                    speaker = msg.get("speaker")
+                    speaker = (
+                        speaker.strip()
+                        if isinstance(speaker, str) and speaker.strip()
+                        else None
+                    )
+                    cos = msg.get("speaker_cos")
+                    allowed = policy.is_speaker_allowed(speaker, cos)
+                    lang, lang_prob = extract_langid(msg)
+                    _send_ws_json(
+                        self.wfile,
+                        ws_lock,
+                        {
+                            "type": "final",
+                            "text": str(msg.get("text") or "").strip(),
+                            "pass1": str(msg.get("pass1") or "").strip(),
+                            "pass2": str(msg.get("pass2") or "").strip(),
+                            "speaker": speaker,
+                            "speaker_cos": cos,
+                            "allowed": allowed,
+                            "lang": lang,
+                            "lang_prob": lang_prob,
+                            "audio_s": msg.get("audio_s"),
+                            "elapsed_ms": msg.get("elapsed_ms"),
+                            "rtf": msg.get("rtf"),
+                        },
+                    )
 
-                    mtype = msg.get("type")
-                    if mtype == "partial":
-                        text = str(msg.get("pass1") or "").strip()
-                        if text != last_partial:
-                            last_partial = text
-                            _send_ws_json(self.wfile, ws_lock, {"type": "partial", "text": text})
-                    elif mtype == "final":
-                        speaker = msg.get("speaker")
-                        speaker = (
-                            speaker.strip()
-                            if isinstance(speaker, str) and speaker.strip()
-                            else None
-                        )
-                        cos = msg.get("speaker_cos")
-                        allowed = policy.is_speaker_allowed(speaker, cos)
-                        lang, lang_prob = extract_langid(msg)
-                        _send_ws_json(
-                            self.wfile,
-                            ws_lock,
-                            {
-                                "type": "final",
-                                "text": str(msg.get("text") or "").strip(),
-                                "pass1": str(msg.get("pass1") or "").strip(),
-                                "pass2": str(msg.get("pass2") or "").strip(),
-                                "speaker": speaker,
-                                "speaker_cos": cos,
-                                "allowed": allowed,
-                                "lang": lang,
-                                "lang_prob": lang_prob,
-                                "audio_s": msg.get("audio_s"),
-                                "elapsed_ms": msg.get("elapsed_ms"),
-                                "rtf": msg.get("rtf"),
-                            },
-                        )
+            def read_stdout() -> None:
+                state = {"last_partial": ""}
+                buf = bytearray()
+                try:
+                    while True:
+                        try:
+                            chunk = os.read(master_fd, 4096)
+                        except OSError:
+                            # EIO on PTY master means the child closed the slave fd
+                            break
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        while True:
+                            nl = buf.find(b"\n")
+                            if nl == -1:
+                                break
+                            line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                            del buf[: nl + 1]
+                            if line:
+                                handle_json_line(line, state)
+                    if buf:
+                        line = buf.decode("utf-8", errors="replace").strip()
+                        if line:
+                            handle_json_line(line, state)
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.close(master_fd)
 
                 rc = proc.wait()
                 if rc != 0:
